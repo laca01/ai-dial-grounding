@@ -58,6 +58,14 @@ class TokenTracker:
 # 1. Create AzureChatOpenAI client
 #    hint: api_version set as empty string if you gen an error that indicated that api_version cannot be None
 # 2. Create TokenTracker
+client = AzureChatOpenAI(
+    temperature=0.0,
+    azure_deployment='gpt-4o',
+    azure_endpoint=DIAL_URL,
+    api_key=SecretStr(API_KEY),
+    api_version=""
+)
+token_tracker = TokenTracker()
 
 def join_context(context: list[dict[str, Any]]) -> str:
     #TODO:
@@ -67,7 +75,15 @@ def join_context(context: list[dict[str, Any]]) -> str:
     #   name: John
     #   surname: Doe
     #   ...
-    raise NotImplementedError
+
+    lines = []
+    for user in context:
+        lines.append("User:")
+        for key, value in user.items():
+            lines.append(f"  {key}: {value}")
+        lines.append("")
+
+    return "\n".join(lines)
 
 
 async def generate_response(system_prompt: str, user_message: str) -> str:
@@ -79,8 +95,23 @@ async def generate_response(system_prompt: str, user_message: str) -> str:
     #    dict and there you need to get 'total_tokens')
     # 4. Add tokens to `token_tracker`
     # 5. Print response content and `total_tokens`
-    # 5. return response content
-    raise NotImplementedError
+
+    messages = [
+        SystemMessage(content=system_prompt),
+        HumanMessage(content=user_message)
+    ]
+
+    response = await client.ainvoke(messages)
+
+    token_usage = response.response_metadata.get('token_usage', {})
+    total_tokens = response.response_metadata.get('token_usage', {}).get("total_tokens", 0)
+    # total_tokens = token_usage.get('total_tokens', 0)
+    token_tracker.add_tokens(total_tokens)
+
+    print(f"Response: {response.content}")
+    print(f"Total tokens used: {total_tokens}")
+
+    return response.content
 
 
 async def main():
@@ -108,7 +139,37 @@ async def main():
         #           - User prompt: you need to make augmentation of retrieved result and user question
         # 6. Otherwise prin the info that `No users found matching`
         # 7. In the end print info about usage, you will be impressed of how many tokens you have used. (imagine if we have 10k or 100k users 😅)
-    raise NotImplementedError
+
+        user_client = UserClient()
+        all_users = user_client.get_all_users()
+
+        batch_size = 100
+        user_batches = [all_users[i:i + batch_size] for i in range(0, len(all_users), batch_size)]
+
+        tasks = []
+        for batch in user_batches:
+            context_str = join_context(batch)
+            user_message = USER_PROMPT.format(context=context_str, query=user_question)
+            tasks.append(generate_response(BATCH_SYSTEM_PROMPT, user_message))
+
+        batch_results = await asyncio.gather(*tasks)
+
+        filtered_results = [result for result in batch_results if "NO_MATCHES_FOUND" not in result]
+
+        if filtered_results:
+            combined_results = "\n\n".join(filtered_results)
+            final_user_message = f"## SEARCH RESULTS:\n{combined_results}\n\n## ORIGINAL QUERY:\n{user_question}"
+            final_response = await generate_response(FINAL_SYSTEM_PROMPT, final_user_message)
+            print("\n--- Final Answer ---")
+            print(final_response)
+        else:
+            print("\nNo users found matching your query.")
+
+        usage_summary = token_tracker.get_summary()
+        print(f"\n--- Token Usage Summary ---")
+        print(f"Total tokens used: {usage_summary['total_tokens']}")
+        print(f"Number of batches processed: {usage_summary['batch_count']}")
+        print(f"Tokens per batch: {usage_summary['batch_tokens']}")
 
 
 if __name__ == "__main__":
